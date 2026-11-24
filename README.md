@@ -2,7 +2,17 @@
 
 require Python 3.12+
 
-# steps
+# set up
+create the venv, then pip install -r requirements.txt, 
+then copy .env.example .env and add your key.
+
+# notes
+home charging from solar (no cost available)
+
+Step 4: "How much did my solar panels save me compared to charging at public stations?" The agent has to combine home kWh from SQL with an average public price per kWh, and possibly a current price from the web. It's a good multi-tool question for your README.
+
+# steps I did
+```powershell
 py -m venv .venv
 .venv\Scripts\activate
 pip install openai
@@ -11,6 +21,9 @@ pip install langgraph
 pip install mcp
 pip install langchain-mcp-adapters
 pip install langchain-openai
+pip install "pandas[excel]"
 
-pip freeze > requirements.txt
+pip freeze | Out-File -Encoding utf8 requirements.txt
+```
+delete line pywin32==312
 
