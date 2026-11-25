@@ -11,6 +11,9 @@ home charging from solar (no cost available)
 
 Step 4: "How much did my solar panels save me compared to charging at public stations?" The agent has to combine home kWh from SQL with an average public price per kWh, and possibly a current price from the web. It's a good multi-tool question for your README.
 
+ client.call_tool("run_query", {"sql": "DROP TABLE charging_sessions"}) returns:
+ [TextContent(type='text', text='Error executing tool run_query: SQL error: attempt to write a readonly database', annotations=None, meta=None)]
+
 # steps I did
 ```powershell
 py -m venv .venv

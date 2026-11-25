@@ -1,12 +1,16 @@
 import pandas as pd
 from sqlite3 import connect
 from pathlib import Path
+import os
+from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).parent
 
 conn = connect(BASE_DIR / "charging_data.sqlite")
 
-HOME_GRID_PRICE_CZK_KWH = 6.5
+# grid price
+load_dotenv(BASE_DIR.parent / ".env")
+HOME_GRID_PRICE_CZK_KWH = float(os.getenv("HOME_GRID_PRICE_CZK_KWH", "6.5"))
 
 # Create a Path object
 source_file = Path(BASE_DIR / 'historie-nabijeni.xlsx')

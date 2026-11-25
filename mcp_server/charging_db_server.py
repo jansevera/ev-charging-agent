@@ -5,6 +5,9 @@
 from mcp.server.fastmcp import FastMCP
 import sqlite3
 from pathlib import Path
+import os
+from dotenv import load_dotenv
+from contextlib import closing
 
 
 mcp = FastMCP("charging-fastmcp")
@@ -15,14 +18,15 @@ def sql_query(sql: str, params: tuple = (), max_rows: int | None = None) -> list
     if not DB_PATH.exists():
         raise FileNotFoundError(f"Database not found: {DB_PATH}")
     # mode=ro: SQLite itself rejects any write (INSERT/UPDATE/DROP...)
-    with sqlite3.connect(f"{DB_PATH.as_uri()}?mode=ro", uri=True) as conn:
+    with closing(sqlite3.connect(f"{DB_PATH.as_uri()}?mode=ro", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.execute(sql, params)
         rows = cur.fetchmany(max_rows) if max_rows else cur.fetchall()
         return [dict(r) for r in rows]
 
-
-HOME_GRID_PRICE_CZK_KWH = 6.5  # keep in sync with data/load_data.py
+# grid price
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+HOME_GRID_PRICE_CZK_KWH = float(os.getenv("HOME_GRID_PRICE_CZK_KWH", "6.5"))
 
 COLUMN_DESCRIPTIONS = {
     "date": "Start of the charging session, stored as text 'YYYY-MM-DD HH:MM:SS' (use strftime/date() on it).",

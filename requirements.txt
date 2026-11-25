@@ -48,7 +48,6 @@ langgraph-sdk==0.4.14
 langsmith==0.16.1
 markdown-it-py==4.3.0
 mcp==1.30.0
-mcp-types==2.3.0
 mdurl==0.1.2
 numpy==2.5.5
 odfpy==1.4.1
@@ -75,7 +74,6 @@ python-calamine==0.9.1
 python-dateutil==4.0.0
 python-dotenv==1.2.4
 python-multipart==0.0.34
-pywin32==312
 pyxlsb==1.0.10
 PyYAML==6.0.4
 referencing==0.37.0
