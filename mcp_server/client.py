@@ -32,5 +32,9 @@ async def main() -> None:
             sql2 = await client.call_tool("run_query", {"sql": "DROP TABLE charging_sessions"})
             print("run_query: ", sql2.structuredContent or sql2.content)
 
+            distance = 250
+            petrol = await client.call_tool("petrol_car_consumption", {"distance_km": distance})
+            print(f"Consumption for {distance} km is ", petrol.structuredContent)
+
 if __name__ == "__main__":
     asyncio.run(main())

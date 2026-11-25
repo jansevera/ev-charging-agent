@@ -105,6 +105,12 @@ def run_query(sql: str, max_rows: int = 100) -> dict:
     rows = rows[:limit]
     return {"rows": rows, "row_count": len(rows), "truncated": truncated}
 
+@mcp.tool()
+def petrol_car_consumption(distance_km: float) -> float:
+    """Return litres of petrol a comparable petrol car would burn over distance_km kilometres."""
+    consumption = distance_km / 100 * float(os.getenv("PETROL_CAR_CONSUMPTION_PER_100_KM", "6.8"))
+    return consumption
+
 if __name__ == "__main__":
     # stdio is the default transport.
     mcp.run()

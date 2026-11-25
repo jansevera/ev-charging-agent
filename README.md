@@ -33,3 +33,17 @@ delete line pywin32==312
 
 uv run fastmcp dev inspector .\mcp_server\charging_db_server.py
 
+# Repo layout
+
+ev-charging-agent/
+├── mcp_servers/
+│   └── charging_db_server.py   # FastMCP server with SQL tools
+├── agent/
+│   ├── react_agent.py          # ReAct variant
+│   └── plan_execute_agent.py   # Plan-Execute variant (LangGraph)
+├── data/
+│   └── load_data.py            # spreadsheet → SQLite
+├── main.py                     # CLI chat loop
+├── .env.example                # API key names, no real keys
+├── requirements.txt
+└── README.md                   # architecture diagram, setup, example Q&A
