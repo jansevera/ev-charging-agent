@@ -22,8 +22,11 @@ pip install mcp
 pip install langchain-mcp-adapters
 pip install langchain-openai
 pip install "pandas[excel]"
+pip install fastmcp
 
 pip freeze | Out-File -Encoding utf8 requirements.txt
 ```
 delete line pywin32==312
+
+uv run fastmcp dev inspector .\mcp_server\charging_db_server.py
 
