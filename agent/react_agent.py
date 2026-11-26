@@ -39,8 +39,9 @@ llm = ChatOpenAI(
 async def main():
     tools = await client.get_tools()          # tools from all servers
     # tools = await client.get_tools(server_name="charging")  # just one server
-    for t in tools:
-        print(t.name, "-", t.description)
+    if "--tools" in sys.argv:
+        for t in tools:
+            print(t.name, "-", t.description)
 
     MEMORY_FILE.parent.mkdir(parents=True, exist_ok=True)
 
@@ -66,11 +67,28 @@ async def main():
             if user_input.lower() in ["quit", "exit", "q"]:
                 print("Goodbye!")
                 break
-            result = await agent.ainvoke(
-                {"messages": [{"role": "user", "content": user_input}]},
-                config=config,
-            )
-            print("Assistant:", result["messages"][-1].content)
 
-        
-asyncio.run(main())
+            if "--info" in sys.argv:
+                async for chunk in agent.astream(
+                    {"messages": [{"role": "user", "content": user_input}]},
+                    config=config,
+                    stream_mode="updates",
+                ):
+                    for node, update in chunk.items():
+                        if not update:
+                            continue
+                        for msg in update.get("messages", []):
+                            # Model reasoning, if the server sent it (see note below)
+                            reasoning = msg.additional_kwargs.get("reasoning_content")
+                            if reasoning:
+                                print(f"\n--- reasoning ({node}) ---\n{reasoning}")
+                            msg.pretty_print()  # AI text, tool calls, and tool results
+            else:
+                result = await agent.ainvoke(
+                    {"messages": [{"role": "user", "content": user_input}]},
+                    config=config,
+                )
+                print("Assistant:", result["messages"][-1].content)
+
+if __name__ == "__main__":        
+    asyncio.run(main())

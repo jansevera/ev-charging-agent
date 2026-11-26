@@ -14,6 +14,8 @@ Step 4: "How much did my solar panels save me compared to charging at public sta
  client.call_tool("run_query", {"sql": "DROP TABLE charging_sessions"}) returns:
  [TextContent(type='text', text='Error executing tool run_query: SQL error: attempt to write a readonly database', annotations=None, meta=None)]
 
+ sql = "SELECT strftime('%Y-%m', date) AS month, SUM(cost_czk) AS total_cost FROM charging_sessions GROUP BY month ORDER BY month;"
+
 # steps I did
 ```powershell
 py -m venv .venv
