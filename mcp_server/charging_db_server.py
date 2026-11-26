@@ -50,6 +50,7 @@ NOTES = [
     "Public charging is always 100 % grid: grid_kwh = energy_kwh, solar_kwh = 0, price per kWh varies by charger.",
     "Effective price per kWh of a session = cost_czk / energy_kwh.",
     "Filter on location_type (not location) to split home vs public.",
+    "To filter by month use strftime('%Y-%m', date) = '2026-10', or a half-open range date >= '2026-10-01' AND date < '2026-11-01'. Never BETWEEN ... AND '…-31'."
 ]
 
 
@@ -106,10 +107,10 @@ def run_query(sql: str, max_rows: int = 100) -> dict:
     return {"rows": rows, "row_count": len(rows), "truncated": truncated}
 
 @mcp.tool()
-def petrol_car_consumption(distance_km: float) -> float:
+def petrol_car_consumption(distance_km: float) -> dict:
     """Return litres of petrol a comparable petrol car would burn over distance_km kilometres."""
     consumption = distance_km / 100 * float(os.getenv("PETROL_CAR_CONSUMPTION_PER_100_KM", "6.8"))
-    return consumption
+    return {"litres": consumption, "consumption_l_per_100km": float(os.getenv("PETROL_CAR_CONSUMPTION_PER_100_KM", "6.8"))}
 
 if __name__ == "__main__":
     # stdio is the default transport.

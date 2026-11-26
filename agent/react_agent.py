@@ -8,6 +8,7 @@ import sys
 import os
 from dotenv import load_dotenv
 from pathlib import Path
+from datetime import date
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -29,9 +30,9 @@ client = MultiServerMCPClient(
 )
 
 llm = ChatOpenAI(
-    base_url="http://localhost:8888/v1", 
-    model= "unsloth/gemma-4-E4B-it-GGUF",
-    api_key=os.environ.get("OPENAI_API_KEY"),
+    base_url=os.getenv("LLM_BASE_URL"), 
+    model= os.getenv("LLM_MODEL"),
+    api_key=os.getenv("OPENAI_API_KEY"),
 )
 
 
@@ -50,7 +51,7 @@ async def main():
         agent = create_agent(
             llm,
             tools=tools,
-            system_prompt="You are a helpful assistant. Be concise and accurate.",
+            system_prompt=f"You are a helpful analyst of my EV charging data. Be concise and accurate. Call tool describe_table first. Aggregate in SQL. Amounts are in CZK. Today is {date.today():%A, %Y-%m-%d}. When a result is 0, surprising, or could be misread, explain it using the notes from describe_table (e.g. home charging is solar and free). Mention energy in kWh alongside cost where useful.",
             checkpointer=checkpointer,
         )
 
@@ -63,7 +64,7 @@ async def main():
             return
         
         while True:
-            user_input = input("User: ")
+            user_input = await asyncio.to_thread(input, "User: ")
             if user_input.lower() in ["quit", "exit", "q"]:
                 print("Goodbye!")
                 break
