@@ -1,6 +1,7 @@
-historie-nabijeni.xlsx
+*.xlsx
 *.sqlite
 *.sqlite-*
+.~lock*
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

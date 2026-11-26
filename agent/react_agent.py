@@ -24,8 +24,14 @@ client = MultiServerMCPClient(
             "args": [str(ROOT / "mcp_server" / "charging_db_server.py")],
             "transport": "stdio",
         },
+        "tavily": {
+            "url": "https://mcp.tavily.com/mcp/",
+            "transport": "streamable_http",
+            "headers": {"Authorization": f"Bearer {os.getenv('TAVILY_API_KEY')}"},
+        },
         # more servers go here, e.g. an HTTP one:
         # "other": {"url": "http://localhost:8000/mcp", "transport": "streamable_http"},
+        
     }
 )
 
@@ -38,7 +44,9 @@ llm = ChatOpenAI(
 
 
 async def main():
-    tools = await client.get_tools()          # tools from all servers
+    #tools = await client.get_tools()          # tools from all servers
+    tools = [t for t in await client.get_tools() if not t.name.startswith("tavily_") or t.name == "tavily_search"]
+
     # tools = await client.get_tools(server_name="charging")  # just one server
     if "--tools" in sys.argv:
         for t in tools:
