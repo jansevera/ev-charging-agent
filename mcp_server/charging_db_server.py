@@ -39,6 +39,7 @@ def sql_query(sql: str, params: tuple = (), max_rows: int | None = None) -> list
 # grid price
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 HOME_GRID_PRICE_CZK_KWH = float(os.getenv("HOME_GRID_PRICE_CZK_KWH", "6.5"))
+PETROL_CAR_CONSUMPTION_PER_100_KM = float(os.getenv("PETROL_CAR_CONSUMPTION_PER_100_KM", "6.8"))
 
 COLUMN_DESCRIPTIONS = {
     "date": "Start of the charging session, stored as text 'YYYY-MM-DD HH:MM:SS' (use strftime/date() on it).",
@@ -64,6 +65,8 @@ NOTES = [
     "One row per EV charging session.",
     "All money is in CZK; all energy is in kWh.",
     "'Consumption' always means kWh/100 km = SUM(drive_kwh_battery) / SUM(km_since_last_charge) × 100. Total kWh charged (energy_kwh) is NOT consumption.",
+    "Consumption (kWh/100 km) is independent of where or how the car was charged; cost and energy source don't affect it.",
+    "Average price per kWh = SUM(cost_czk) / SUM(energy_kwh), never AVG of ratios.",
     f"Home charging uses solar first; whatever solar cannot cover is bought from the grid at a fixed {HOME_GRID_PRICE_CZK_KWH} CZK/kWh.",
     "So at home: cost_czk = 0 means 100 % solar; cost_czk > 0 means part (or all) came from the grid.",
     f"grid_kwh (home) = min(cost_czk / {HOME_GRID_PRICE_CZK_KWH}, energy_kwh); solar_kwh = energy_kwh - grid_kwh.",
@@ -72,7 +75,16 @@ NOTES = [
     "Filter on location_type (not location) to split home vs public.",
     "To filter by month use strftime('%Y-%m', date) = '2026-10', or a half-open range date >= '2026-10-01' AND date < '2026-11-01'. Never BETWEEN ... AND '…-31'.",
     "Use tavily_search for current information not in the database (e.g. public charger tariffs, fuel prices).",
-    "petrol_price is filled for every session; missing values come from CSU weekly averages or interpolation (see petrol_price_source). When a petrol comparison relies on estimated prices (petrol_price_estimated = 1), say so briefly in the answer; do not search for historical petrol prices."
+    "petrol_price is filled for every session; missing values come from CSU weekly averages or interpolation (see petrol_price_source). When a petrol comparison relies on estimated prices (petrol_price_estimated = 1), say so briefly in the answer; do not search for historical petrol prices.",
+    f"For per-row calculations across many rows (e.g. monthly petrol cost), compute them in SQL, not with calculate. The petrol car consumption is {PETROL_CAR_CONSUMPTION_PER_100_KM} l/100 km (a value from config).",
+    "Every number must come from a tool result",
+    f"Petrol car comparison: assume a petrol car uses {PETROL_CAR_CONSUMPTION_PER_100_KM} l/100 km (a value from config). "
+    f"Compute it in ONE SQL query, never month by month with calculate: "
+    f"SELECT strftime('%Y-%m', date) AS month, SUM(cost_czk) AS ev_cost_czk, "
+    f"SUM(km_since_last_charge * petrol_price) / 100 * {PETROL_CAR_CONSUMPTION_PER_100_KM} AS petrol_cost_czk, "
+    f"SUM(km_since_last_charge * petrol_price) / 100 * {PETROL_CAR_CONSUMPTION_PER_100_KM} - SUM(cost_czk) AS saving_czk "
+    f"FROM charging_sessions WHERE ... GROUP BY month",
+    "For a yearly estimate from fewer than 12 months, extrapolate (total / months × 12) and state the assumption; mention that summer months may differ (solar).",
 ]
 
 
@@ -134,8 +146,9 @@ def petrol_car_consumption(distance_km: float) -> dict:
     consumption = distance_km / 100 * float(os.getenv("PETROL_CAR_CONSUMPTION_PER_100_KM", "6.8"))
     return {"litres": consumption, "consumption_l_per_100km": float(os.getenv("PETROL_CAR_CONSUMPTION_PER_100_KM", "6.8"))}
 
-@mcp.tool()
-def ev_consumption(start_date: str, end_date: str) -> dict:
+###
+# @mcp.tool()
+# def ev_consumption(start_date: str, end_date: str) -> dict:
     """EV consumption (kWh/100 km) between start_date and end_date, both 'YYYY-MM-DD'
     and inclusive. Computed as SUM(drive_kwh_battery) / SUM(km_since_last_charge) * 100
     over the charging sessions in that range. Each session's values cover the driving
