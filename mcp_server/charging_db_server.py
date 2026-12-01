@@ -146,9 +146,8 @@ def petrol_car_consumption(distance_km: float) -> dict:
     consumption = distance_km / 100 * float(os.getenv("PETROL_CAR_CONSUMPTION_PER_100_KM", "6.8"))
     return {"litres": consumption, "consumption_l_per_100km": float(os.getenv("PETROL_CAR_CONSUMPTION_PER_100_KM", "6.8"))}
 
-###
-# @mcp.tool()
-# def ev_consumption(start_date: str, end_date: str) -> dict:
+@mcp.tool()
+def ev_consumption(start_date: str, end_date: str) -> dict:
     """EV consumption (kWh/100 km) between start_date and end_date, both 'YYYY-MM-DD'
     and inclusive. Computed as SUM(drive_kwh_battery) / SUM(km_since_last_charge) * 100
     over the charging sessions in that range. Each session's values cover the driving
