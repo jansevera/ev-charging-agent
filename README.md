@@ -1,163 +1,261 @@
-# ev-charging-agent
+# EV Charging Agent
 
-require Python 3.12+
+An LLM agent that answers questions about my EV charging history: costs, consumption, solar vs. grid energy, and a comparison with a petrol car. It works with tools served over **MCP**: an SQL database built from the MyBMW charging export, a calculator, historical weather and web search. It comes in two architectures built with **LangGraph**, **ReAct** and **Plan-Execute**, which are compared on the same questions with the same model.
 
-# set up
-create the venv, then pip install -r requirements.txt, 
-then copy .env.example .env and add your key.
+> Example questions
+> - *Why was my consumption higher in November than in September?*
+> - *For each month since June, compare what I paid for charging with what a petrol car would have cost, tell me which month saved the most, and estimate yearly savings.*
+> - *How much did I spend on public charging in August?*
+> - *Is my 12.3 kWh/100 km good?* (the agent compares my consumption with official figures found on the web)
 
-# notes
-home charging from solar (no cost available)
+---
 
-Step 4: "How much did my solar panels save me compared to charging at public stations?" The agent has to combine home kWh from SQL with an average public price per kWh, and possibly a current price from the web. It's a good multi-tool question for your README.
+## How the assignment is covered
 
- client.call_tool("run_query", {"sql": "DROP TABLE charging_sessions"}) returns:
- [TextContent(type='text', text='Error executing tool run_query: SQL error: attempt to write a readonly database', annotations=None, meta=None)]
+| Requirement | Solution |
+|---|---|
+| Agent with tools answering via an LLM | Two agents: **ReAct** (`agent/react_agent.py`) and **Plan-Execute** (`agent/plan_execute_agent.py`) |
+| Framework | **LangChain 1.0 / LangGraph** (`create_agent`, `StateGraph`) |
+| MCP instead of framework-specific tools | Own **FastMCP** server (stdio) + remote **Tavily MCP** server (HTTP), connected through `langchain-mcp-adapters` |
+| Tools | SQL database (SQLite), web search (Tavily), calculator, weather archive (Open-Meteo) |
 
- Sheet name needs to be "Charging"
+---
 
- "Is my 12.3 kWh/100 km good?"
+## Architecture
 
- "How much did solar save me at current public charging prices?"
-
-question:
- ´Why was my consumption higher in November than in September?´
- returned from agent with made-up numbers:
- ´Based on your data, your energy consumption was significantly **lower** in November (48.0 kWh) compared to September (141.5 kWh).
-
-Here is a breakdown of the energy and distance:
-
-| Month | Total Energy Consumption (kWh) | Total Distance Driven (km) |
-| :--- | :--- | :--- |
-| **September 2026** | 141.5 kWh | 1135 km |
-| **November 2026** | 48.0 kWh | 258 km |
-
-The primary reason for the lower consumption in November is a much lower total distance driven during that month. You drove about 877 km less in November than in September.
-´
-after creating tool ev_cunsumption and avg_temperature:
-User: Why was my consumption higher in November than in September?
-================================== Ai Message ==================================
-Tool Calls:
-  describe_table (K2rvC1KQlhpJLdka32ZRECNI2G0FkVEv)
- Call ID: K2rvC1KQlhpJLdka32ZRECNI2G0FkVEv
-  Args:
-================================= Tool Message =================================
-Name: describe_table
-
-[{'type': 'text', 'text': '{\n  "table": "charging_sessions",\n  "columns": [\n    {\n      "name": "date",\n      "type": "TIMESTAMP",\n      "description": "Start of the charging session, stored as text \'YYYY-MM-DD HH:MM:SS\' (use strftime/date() on it)."\n    },\n    {\n      "name": "odometer",\n      "type": "INTEGER",\n      "description": "Car odometer reading at the session, in km."\n    },\n    {\n      "name": "soc_start",\n      "type": "REAL",\n      "description": "Battery state of charge when plugged in, as a fraction 0-1 (0.5 = 50 %)."\n    },\n    {\n      "name": "soc_end",\n      "type": "REAL",\n      "description": "Battery state of charge when unplugged, as a fraction 0-1 (0.63 = 63 %). Percentage points added = (soc_end - soc_start) * 100."\n    },\n    {\n      "name": "location",\n      "type": "TEXT",\n      "description": "Free-text name of the charging place, in Czech (e.g. \'Domov - ...\' = home, \'DC/AC Lidl ...\' = public charger)."\n    },\n    {\n      "name": "location_type",\n      "type": "TEXT",\n      "description": "Category of the place: \'home\' or \'public\' (lowercase). See notes for how it affects cost and solar."\n    },\n    {\n      "name": "cost_czk",\n      "type": "REAL",\n      "description": "Price paid for the session, in CZK (Czech crowns). 0 at home means fully solar-charged."\n    },\n    {\n      "name": "energy_kwh",\n      "type": "REAL",\n      "description": "Total energy delivered to the car in the session, in kWh."\n    },\n    {\n      "name": "petrol_price",\n      "type": "REAL",\n      "description": "Petrol (Natural 95) price at the time of the session, in CZK per litre; used to compare EV cost with a petrol car. Always filled; see petrol_price_source for where the value comes from."\n    },\n    {\n      "name": "duration_min",\n      "type": "INTEGER",\n      "description": "Session duration in minutes."\n    },\n    {\n      "name": "grid_kwh",\n      "type": "REAL",\n      "description": "Part of energy_kwh drawn from the electricity grid (derived, see notes)."\n    },\n    {\n      "name": "solar_kwh",\n      "type": "REAL",\n      "description": "Part of energy_kwh supplied by home solar panels (derived, see notes). Always 0 for public sessions."\n    },\n    {\n      "name": "petrol_price_estimated",\n      "type": "INTEGER",\n      "description": "1 if petrol_price was not recorded in the spreadsheet and was filled in (from CSU or interpolation), 0 if it is the recorded price."\n    },\n    {\n      "name": "petrol_price_source",\n      "type": "TEXT",\n      "description": "Where petrol_price comes from: \'sheet\' = price recorded by the owner, \'csu\' = Czech Statistical Office national weekly average for that week, \'interpolated\' = estimated over time from neighbouring known prices."\n    },\n    {\n      "name": "km_since_last_charge",\n      "type": "INTEGER",\n      "description": "Km driven since the previous session (odometer - previous row\'s odometer). NULL on the first row. Sum it for total distance driven in a period."\n    },\n    {\n      "name": "drive_kwh_battery",\n      "type": "REAL",\n      "description": "Battery energy used for driving since the previous session taken from the battery, not energy taken from the charger, in kWh: (previous soc_end - soc_start) * battery capacity. NULL on the first row. Consumption kWh/100 km = SUM(drive_kwh_battery) / SUM(km_since_last_charge) * 100. "\n    }\n  ],\n  "distinct_location_type": [\n    "home",\n    "public"\n  ],\n  "stats": {\n    "row_count": 62,\n    "first_date": "2026-08-01 13:56:00",\n    "last_date": "2026-11-13 12:13:00"\n  },\n  "example_rows": [\n    {\n      "date": "2026-11-13 12:13:00",\n      "odometer": 68244,\n      "soc_start": 0.66,\n      "soc_end": 0.7,\n      "location": "Domov",\n      "location_type": "home",\n      "cost_czk": 8.5,\n      "energy_kwh": 1.6,\n      "petrol_price": 39.99,\n      "duration_min": 54,\n      "grid_kwh": 1.3076923076923077,\n      "solar_kwh": 0.2923076923076924,\n      "petrol_price_estimated": 0,\n      "petrol_price_source": "sheet",\n      "km_since_last_charge": 2,\n      "drive_kwh_battery": 0.0\n    },\n    {\n      "date": "2026-11-13 11:19:00",\n      "odometer": 68242,\n      "soc_start": 0.48,\n      "soc_end": 0.66,\n      "location": "DC/AC EVMapa",\n      "location_type": "public",\n      "cost_czk": 44.86,\n      "energy_kwh": 7.0,\n      "petrol_price": 39.99,\n      "duration_min": 43,\n      "grid_kwh": 7.0,\n      "solar_kwh": 0.0,\n      "petrol_price_estimated": 0,\n      "petrol_price_source": "sheet",\n      "km_since_last_charge": 0,\n      "drive_kwh_battery": 0.0\n    },\n    {\n      "date": "2026-11-13 11:12:00",\n      "odometer": 68242,\n      "soc_start": 0.45,\n      "soc_end": 0.48,\n      "location": "DC/AC EVMapa",\n      "location_type": "public",\n      "cost_czk": 0.0,\n      "energy_kwh": 2.0,\n      "petrol_price": 39.99,\n      "duration_min": 1,\n      "grid_kwh": 2.0,\n      "solar_kwh": 0.0,\n      "petrol_price_estimated": 0,\n      "petrol_price_source": "sheet",\n      "km_since_last_charge": 0,\n      "drive_kwh_battery": 0.0\n    }\n  ],\n  "notes": [\n    "One row per EV charging session.",\n    "All money is in CZK; all energy is in kWh.",\n    "\'Consumption\' always means kWh/100 km = SUM(drive_kwh_battery) / SUM(km_since_last_charge) × 100. Total kWh charged (energy_kwh) is NOT consumption.",\n    "Home charging uses solar first; whatever solar cannot cover is bought from the grid at a fixed 6.5 CZK/kWh.",\n    "So at home: cost_czk = 0 means 100 % solar; cost_czk > 0 means part (or all) came from the grid.",\n    "grid_kwh (home) = min(cost_czk / 6.5, energy_kwh); solar_kwh = energy_kwh - grid_kwh.",\n    "Public charging is always 100 % grid: grid_kwh = energy_kwh, solar_kwh = 0, price per kWh varies by charger. Public sessions with cost 0 are free charging at family; exclude them from price comparisons.",\n    "Effective price per kWh of a session = cost_czk / energy_kwh.",\n    "Filter on location_type (not location) to split home vs public.",\n    "To filter by month use strftime(\'%Y-%m\', date) = \'2026-10\', or a half-open range date >= \'2026-10-01\' AND date < \'2026-11-01\'. Never BETWEEN ... AND \'…-31\'.",\n    "Use tavily_search for current information not in the database (e.g. public charger tariffs, fuel prices).",\n    "petrol_price is filled for every session; missing values come from CSU weekly averages or interpolation (see petrol_price_source). When a petrol comparison relies on estimated prices (petrol_price_estimated = 1), say so briefly in the answer; do not search for historical petrol prices."\n  ]\n}', 'id': 'lc_da37d6e4-47d6-422e-bb90-593927b51551'}]
-================================== Ai Message ==================================
-Tool Calls:
-  ev_consumption (WgZ2lnL1RMuqL5mRtFjscMmvggeeHlYQ)
- Call ID: WgZ2lnL1RMuqL5mRtFjscMmvggeeHlYQ
-  Args:
-    end_date: 2026-09-30
-    start_date: 2026-09-01
-================================= Tool Message =================================
-Name: ev_consumption
-
-[{'type': 'text', 'text': '{\n  "start_date": "2026-09-01",\n  "end_date": "2026-09-30",\n  "sessions": 10,\n  "distance_km": 739,\n  "drive_kwh_battery": 77.77,\n  "kwh_per_100km": 10.52\n}', 'id': 'lc_4f9565ff-d872-49ac-9ea8-38e5343fab5a'}]
-================================== Ai Message ==================================
-Tool Calls:
-  ev_consumption (GqAhfEkx99GgJuiRii0f470cq9VpSckr)
- Call ID: GqAhfEkx99GgJuiRii0f470cq9VpSckr
-  Args:
-    end_date: 2026-11-30
-    start_date: 2026-11-01
-================================= Tool Message =================================
-Name: ev_consumption
-
-[{'type': 'text', 'text': '{\n  "start_date": "2026-11-01",\n  "end_date": "2026-11-30",\n  "sessions": 7,\n  "distance_km": 152,\n  "drive_kwh_battery": 26.95,\n  "kwh_per_100km": 17.73\n}', 'id': 'lc_b8587e4f-175a-46e2-a616-e49afd1f5a00'}]
-================================== Ai Message ==================================
-
-Based on the data provided:
-
-*   **September 2026:** Your consumption was **10.52 kWh/100 km** over a distance of 739 km.
-*   **November 2026:** Your consumption was **17.73 kWh/100 km** over a distance of 152 km.
-
-Your EV consumption (kWh/100 km) was higher in November. A common reason for this difference is weather, as colder temperatures significantly increase battery heating requirements. I will check the average temperatures for both months to confirm this.
-Tool Calls:
-  avg_temperature (bx4fzkb0zz8i1bvEARBcVulMfDBbZ3ov)
- Call ID: bx4fzkb0zz8i1bvEARBcVulMfDBbZ3ov
-  Args:
-    end_date: 2026-09-30
-    start_date: 2026-09-01
-================================= Tool Message =================================
-Name: avg_temperature
-
-[{'type': 'text', 'text': '{\n  "start_date": "2026-09-01",\n  "end_date": "2026-09-30",\n  "avg_temperature_c": 16.5,\n  "min_daily_mean_c": 10.8,\n  "max_daily_mean_c": 23.0,\n  "days_with_data": 30,\n  "days_missing": 0\n}', 'id': 'lc_4e6c6060-5ed4-4654-b423-17e703476803'}]
-================================== Ai Message ==================================
-Tool Calls:
-  avg_temperature (42by8NxCPZYCBimabGzEwWPDuTfZems3)
- Call ID: 42by8NxCPZYCBimabGzEwWPDuTfZems3
-  Args:
-    end_date: 2026-11-30
-    start_date: 2026-11-01
-================================= Tool Message =================================
-Name: avg_temperature
-
-[{'type': 'text', 'text': '{\n  "start_date": "2026-11-01",\n  "end_date": "2026-11-30",\n  "avg_temperature_c": 3.3,\n  "min_daily_mean_c": -4.8,\n  "max_daily_mean_c": 9.2,\n  "days_with_data": 30,\n  "days_missing": 0\n}', 'id': 'lc_cf7be1eb-4ebb-4075-be44-dadeab47e902'}]
-================================== Ai Message ==================================
-
-The primary reason for your higher consumption in November (17.73 kWh/100 km) compared to September (10.52 kWh/100 km) is the significant drop in average air temperature.
-
-*   **September 2026** had an average temperature of **16.5°C**.
-*   **November 2026** had a much colder average temperature of **3.3°C**.
-
-Colder weather forces the EV's battery management system to use more energy for cabin and battery thermal management, which substantially increases the energy consumed per kilometer.
-
-# Security: the calculate tool never uses eval()
-The `calculate(expression)` tool takes text written by the LLM, e.g. `"102.4 * 7.5"`.
-Python's `eval()` would be the obvious one-liner, but `eval()` runs **any** Python code, so an
-expression like `__import__('os').remove('data/charging_data.sqlite')` (from a confused model or a
-prompt injection in web search results) would delete files.
-
-Instead the expression is parsed with the `ast` module and a whitelist walker computes it:
-only number literals, `+ - * /`, unary `+/-` and parentheses are allowed. Anything else
-(function calls, names, attributes, `**`) is rejected. `**` is left out on purpose because
-`9**9**9` would freeze the server. Input is also capped at 200 characters.
-
-```
-calculate("102.4 * 7.5")                    -> 768.0
-calculate("__import__('os').remove('x')")   -> Error: Unsupported element: Call
+```mermaid
+flowchart LR
+    U[User CLI<br/>main.py] -->|--agent react| R[ReAct agent<br/>create_agent + memory]
+    U -->|--agent plan| P[Plan-Execute agent<br/>LangGraph StateGraph]
+    R --> C[MultiServerMCPClient]
+    P --> C
+    C -->|stdio| S[charging MCP server<br/>FastMCP]
+    C -->|streamable HTTP| T[Tavily MCP<br/>tavily_search]
+    S --> DB[(SQLite<br/>read-only)]
+    S --> W[Open-Meteo<br/>weather archive]
+    X[MyBMW export .xlsx] --> L[data/load_data.py]
+    CSU[ČSÚ weekly<br/>petrol prices] --> L
+    L --> DB
 ```
 
- sql = "SELECT strftime('%Y-%m', date) AS month, SUM(cost_czk) AS total_cost FROM charging_sessions GROUP BY month ORDER BY month;"
+Both agents share the same MCP client, tools and LLM (`agent/common.py`), so the comparison is fair. Every tool call goes through a `tool_guard` middleware: a timeout or a crash becomes an error message for the model ("do not guess the result") instead of hanging the agent.
 
-# steps I did
+### Plan-Execute graph
+
+```mermaid
+flowchart LR
+    START --> Describe --> Planner --> Executor --> Replanner
+    Replanner -->|more steps| Executor
+    Replanner -->|answer ready| END
+```
+
+- **Describe** calls `describe_table` once and lists the available tools, so every later node knows the schema, the business rules and what it can do.
+- **Planner** (structured output, no tools) splits the question into at most 5 concrete steps.
+- **Executor** is a ReAct agent that does **one** step, with the results of the previous steps in its context.
+- **Replanner** either writes the final answer or returns the remaining steps. It is told to respond as soon as the results answer the question and to check that every number comes from a tool output.
+
+The rendered graph is also saved to `graph.png`.
+
+---
+
+## Tools
+
+| Server | Tool | What it does |
+|---|---|---|
+| charging (own, stdio) | `describe_table()` | Columns with units and meaning, `location_type` values, date range, example rows and **business rules** (notes) |
+| | `run_query(sql, max_rows)` | Read-only SQL. Returns `rows`, `row_count` and `truncated` so the model knows when a result was cut off |
+| | `ev_consumption(start, end)` | Consumption in kWh/100 km for a period (the most important metric, precomputed so the model can't define it wrong) |
+| | `petrol_car_consumption(distance_km)` | Litres a comparable petrol car would burn (assumed l/100 km from config) |
+| | `calculate(expression)` | Safe arithmetic, so the LLM doesn't do maths in its head (see [Security](#security)) |
+| | `avg_temperature(start, end)` | Average daily temperature from the Open-Meteo archive, to explain changes in consumption |
+| Tavily (remote MCP) | `tavily_search` | Current information that isn't in the database (e.g. charging tariffs). Other Tavily tools are filtered out |
+
+---
+
+## Data
+
+`data/load_data.py` turns the MyBMW charging export into the SQLite table `charging_sessions`. It runs automatically when you start `main.py`. If the real export (`data/historie-nabijeni.xlsx`, gitignored) is missing, it falls back to the anonymised **`data/sample_charging.xlsx`**.
+
+> **The sheet with the charging data must be named `Charging`.** If your export uses a different sheet name, rename the sheet or set `SHEET_NAME` in `.env`.
+
+Cleaning:
+- Czech dates and numbers (`22.11.2026 10:40`, `68 578 km` with a non-breaking space, `9,75 CZK`, `3h 24min`) are converted to ISO dates and numbers
+- the BMW footer and empty rows are dropped (`to_datetime(errors="coerce")` + `dropna`)
+- failed sessions (0 kWh) are dropped **before** the "since last charge" columns are computed
+
+Derived columns, so the model doesn't have to do the tricky parts itself:
+
+| Column | Meaning |
+|---|---|
+| `grid_kwh`, `solar_kwh` | Home charging is solar first; any cost at home is grid power at a fixed price, so `grid_kwh = cost / price`. Public charging is 100 % grid |
+| `km_since_last_charge` | `odometer.diff()` after sorting by date (the export is newest-first) |
+| `drive_kwh_battery` | Battery energy used for driving since the previous charge: `(previous soc_end − soc_start) × capacity` |
+| `petrol_price`, `petrol_price_source` | The price recorded in my sheet → else the **ČSÚ** national weekly average (`data/csu_petrol.py`) → else interpolated over time. The source is kept so the agent can say when a price is estimated |
+
+**Consumption is measured from the battery, not from the charger.** The kWh in the export are 18–44 % higher than the energy that actually ends up in the battery (charging losses etc.). With the battery-based formula, October comes out at **12.3 kWh/100 km**, which matches the car's own trip computer (about 13). That validates both the formula and the battery capacity setting.
+
+---
+
+## Setup
+
+Requires **Python 3.12+**.
+
 ```powershell
 py -m venv .venv
 .venv\Scripts\activate
-pip install openai
-pip install langchain
-pip install langgraph    
-pip install mcp
-pip install langchain-mcp-adapters
-pip install langchain-openai
-pip install "pandas[excel]"
-pip install fastmcp
-pip install openmeteo-requests
-py -m pip install visualizer
-
-pip freeze | Out-File -Encoding utf8 requirements.txt
+pip install -r requirements.txt
+copy .env.example .env      # then fill in your keys
 ```
-delete line pywin32==312
 
-uv run fastmcp dev inspector .\mcp_server\charging_db_server.py
+`.env` settings:
 
-      print(df.info())
-            #print(df.iloc[117])
+| Variable | Meaning |
+|---|---|
+| `OPENAI_API_KEY` | API key (any string for a local server) |
+| `LLM_BASE_URL` | Empty = OpenAI API, or an OpenAI-compatible local server (e.g. `http://localhost:8888/v1`) |
+| `LLM_MODEL` | Model name, e.g. an OpenAI model or `unsloth/gemma-4-E4B-it-GGUF` |
+| `TAVILY_API_KEY` | Key for Tavily web search |
+| `SHEET_NAME` | Sheet with charging data in the export (default `Charging`) |
+| `BATTERY_CAPACITY_KWH` | Usable battery capacity, used for `drive_kwh_battery` |
+| `HOME_GRID_PRICE_CZK_KWH` | Grid price at home, used for the solar/grid split |
+| `PETROL_CAR_CONSUMPTION_PER_100_KM` | Assumed consumption of a comparable petrol car |
+| `TOOL_TIMEOUT_SECONDS` | Max time for one tool call |
 
-# Repo layout
+## Running
 
+```powershell
+python main.py --agent react     # ReAct chat loop (default), remembers the conversation
+python main.py --agent plan      # Plan-Execute, one question
+```
+
+To see every tool call, tool result and the model's reasoning, run an agent module directly with `--info` (the database must already exist, e.g. after one run of `main.py` or `python data/load_data.py`):
+
+```powershell
+python main.py --agent react --info     # also: --tools (list tools), --forget (delete saved conversation)
+python -m agent.plan_execute_agent --info
+```
+
+The MCP server can also be tested on its own, without an LLM: `python mcp_server/client.py` (or with MCP Inspector).
+
+---
+
+## Experiments: ReAct vs. Plan-Execute
+
+All runs used the same local model (**Gemma 4 E4B**, a small 4B model) and the same tools. Between runs I changed one thing at a time: the notes in `describe_table`, the tool set, or the planner prompt. Runs 1–2 used the sample dataset, the rest the full dataset.
+
+### Question 1: *"Why was my consumption higher in November than in September?"*
+
+Correct answer (full dataset): **10.52 → 17.26 kWh/100 km**, with the average temperature dropping from **16.5 °C to 3.3 °C**.
+
+| # | Agent | Setup | Numbers | Wrong conclusions | Complete | Tool calls |
+|---|---|---|---|---|---|---|
+| 1 | ReAct | no `ev_consumption`, original notes | ❌ wrong metric (kWh charged), **invented distances** | ❌ "consumption was *lower*" | ❌ | 3 |
+| 2 | ReAct | + `ev_consumption`, `avg_temperature` | ✅ | ✅ none | ✅ | 5 |
+| 3 | Plan-Execute | + `ev_consumption` | ✅ | ❌ blamed where I charged | ✅ | ~10 |
+| 4 | Plan-Execute | no `ev_consumption` | ✅ | ❌ "vehicle degradation", charging location | ✅ | ~13 |
+| 5 | ReAct | no `ev_consumption`, **new notes** | ✅ | ✅ none | ✅ | 7 |
+| 6 | Plan-Execute | new notes + max steps + "respond when answered" | ✅ | ✅ none | ❌ no temperature step ("no weather data available") | 4 |
+| 7 | Plan-Execute | + **tool list given to the planner** | ✅ | ✅ none | ✅ | 4 |
+
+Run 1 is worth showing, because the answer looks convincing and almost none of it is true:
+
+> *"Your energy consumption was significantly **lower** in November (48.0 kWh) compared to September (141.5 kWh) … November: 258 km"*
+
+The agent added up the kWh charged instead of calculating kWh/100 km, never queried the distance, and made up 1,135 km and 258 km. The real distances were 739 km and 152 km. Run 5 shows that the fix was the **definition in the notes**, not the architecture.
+
+### Question 2: *"For each month since June, compare what I paid for charging with what a petrol car would have cost…"*
+
+Correct answer (petrol at 6.8 l/100 km, petrol price weighted by km):
+
+| Month | EV cost | Petrol cost | Saving |
+|---|---|---|---|
+| 2026-06 | 1,956.03 | 4,438.99 | 2,482.96 |
+| 2026-07 | 94.17 | 1,729.75 | 1,635.58 |
+| **2026-08** | 789.20 | 6,773.04 | **5,983.84** |
+| 2026-09 | 0.00 | 2,247.73 | 2,247.73 |
+| 2026-10 | 0.00 | 2,112.96 | 2,112.96 |
+| 2026-11 | 562.11 | 1,853.76 | 1,291.65 |
+| **Total** | | | **15,754.71** (≈ 31,500 / year extrapolated) |
+
+| # | Agent | Setup | Result | Tool calls |
+|---|---|---|---|---|
+| 8 | Plan-Execute | original | ❌ calculated June only, **invented the other 5 months** (mostly off by ×10) | 4 |
+| 9 | ReAct | original | ✅ all months via `calculate`, ❌ no yearly estimate | 12 |
+| 10 | Plan-Execute | + replanner checks | ✅ calculations, ❌ **savings put in the "petrol cost" column** and subtracted again | 9 |
+| 11 | ReAct | + note with an **example SQL query** | ✅ one query, ✅ yearly estimate, ⚠️ total summed in its head (off by 0.10) | 2 |
+| 12 | Plan-Execute | + same note | ✅ exact (total via `calculate`), ✅ yearly estimate | 2 |
+
+### Conclusions
+
+1. **Data, tools and notes mattered more than the architecture.** The biggest improvements came from a clear definition of "consumption", a dedicated `ev_consumption` tool, an example SQL query in the notes, and giving the planner the tool list. With those, both agents reached the right answer in 2–7 tool calls.
+2. **Plan-Execute** is good at not skipping steps (runs 3–4 got the numbers right even without the dedicated tool), but its planner tends to add exploratory steps, and those produce **invented causes**. The split between executor and replanner also loses track of what a number means (run 10) or whether a step was done correctly (run 8).
+3. **ReAct** keeps everything in one context, so it keeps track of numbers well and stops when it has enough. Its weakness is answering only part of a question (run 9 ignored "yearly").
+4. **A small model's mistakes in arithmetic and in labelling numbers** are best prevented by computing in SQL or a dedicated tool with **named result columns**, not by better prompting.
+5. **Results vary between runs** (the LLM isn't deterministic): the same Plan-Execute question once returned the full table and once only a summary. Each row above is one sample.
+
+---
+
+## Lessons learned
+
+Ways to steer the agent, from least to most reliable: **conversation memory → system prompt → tool descriptions/notes → the shape of the data and dedicated tools.**
+
+- **Dates stored as text:** `BETWEEN '2026-10-01' AND '2026-10-31'` silently drops every session on the 31st (`'2026-10-31 14:00' > '2026-10-31'`). For May this meant 375.54 instead of **466.77 CZK**. Fixed with a note: use `strftime('%Y-%m', date)` or a half-open range.
+- **Stale memory:** after fixing the notes, the ReAct agent still made the old mistake, because its saved conversation contained the old schema and its own old queries. Solved with `--forget`. Tests should always start with a fresh thread.
+- **The off-by-one in "since last charge":** the energy charged at a session replaces the driving *since the previous charge*. Counting the distance from the first session of the month misses the driving before it (17.3 instead of 15.3 kWh/100 km in an early version).
+- **Averaging ratios:** `AVG(cost / energy)` is wrong. The average price is `SUM(cost) / SUM(energy)` (4.32 vs. **3.98 CZK/kWh** for November). The same goes for petrol prices weighted by km.
+- **Correlation vs. cause:** given room, the model "explained" consumption with where I charged. A note now says that consumption doesn't depend on where or how the car was charged.
+- **Tavily wasn't used** for "why is consumption higher in winter?", because the model already knows that. That's the right decision; the `avg_temperature` tool brought real evidence instead.
+- **A Python trap found thanks to a trace:** a missing comma in the `NOTES` list merged two notes into one, because `"a" "b"` becomes `"ab"`.
+- **No `print()` in a stdio MCP server:** stdout is the protocol channel, and any print corrupts it.
+
+---
+
+## Security
+
+- **Read-only database:** SQLite is opened with `?mode=ro`, so the database itself rejects writes, which is more robust than checking that the SQL starts with `SELECT`:
+  ```
+  run_query("DROP TABLE charging_sessions")
+  → Error executing tool run_query: SQL error: attempt to write a readonly database
+  ```
+- **`calculate` never uses `eval()`.** `eval()` runs any Python code, so an expression like `__import__('os').remove('data/charging_data.sqlite')` (from a confused model or a prompt injection in web search results) would delete files. The expression is parsed with the `ast` module instead, and only numbers, `+ - * /`, unary `+/-` and parentheses are allowed. `**` is left out on purpose, because `9**9**9` would freeze the server. Input is capped at 200 characters.
+  ```
+  calculate("102.4 * 7.5")                    -> 768.0
+  calculate("__import__('os').remove('x')")   -> Error: Unsupported element: Call
+  ```
+- **Secrets and personal data stay local:** API keys are in `.env`. The real charging export, the database and the agent's memory are gitignored, and the repository only contains an anonymised sample.
+
+---
+
+## Limitations
+
+- **Battery level is in whole percent.** Over a month the error is small (about ±0.5 kWh), but for short distances (e.g. one short trip) the consumption figure is unreliable.
+- **Assumptions from config:** petrol car consumption (6.8 l/100 km), grid price at home and battery capacity are fixed values.
+- **Temperature comes from one fixed location**, not from where the car actually drove.
+- **The yearly estimate** extrapolates June–November. The missing months are winter and spring, with less solar and more paid charging, so it is probably too high.
+- **One run per configuration** with a small local model. Results vary between runs.
+
+---
+
+## Repository layout
+
+```
 ev-charging-agent/
-├── mcp_server/
-│   └── charging_db_server.py   # FastMCP server with SQL tools
+├── main.py                       # entry point: loads data, then runs --agent react|plan
 ├── agent/
-│   ├── react_agent.py          # ReAct variant
-│   └── plan_execute_agent.py   # Plan-Execute variant (LangGraph)
+│   ├── common.py                 # shared MCP client, LLM and tool_guard middleware
+│   ├── react_agent.py            # ReAct agent with persistent memory (SQLite checkpointer)
+│   ├── plan_execute_agent.py     # Plan-Execute graph (Describe → Planner → Executor → Replanner)
+│   └── visualizer.py             # saves the graph as graph.png
+├── mcp_server/
+│   ├── charging_db_server.py     # FastMCP server with all charging tools
+│   └── client.py                 # tests the server without an LLM (incl. the DROP TABLE test)
 ├── data/
-│   └── load_data.py            # spreadsheet → SQLite
-├── main.py                     # CLI chat loop
-├── .env.example                # API key names, no real keys
-├── requirements.txt
-└── README.md                   # architecture diagram, setup, example Q&A
+│   ├── load_data.py              # MyBMW export → SQLite (cleaning + derived columns)
+│   ├── csu_petrol.py             # ČSÚ weekly petrol prices
+│   ├── get_weather.py            # Open-Meteo historical temperature
+│   ├── sample_charging.xlsx      # anonymised sample data
+│   └── avg_petrol_prices.xlsx    # ČSÚ open data (CENPHMT)
+├── graph.png                     # Plan-Execute graph
+├── .env.example
+└── requirements.txt
+```

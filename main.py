@@ -14,7 +14,9 @@ def parse_args():
    parser = argparse.ArgumentParser(description="Ask questions about your EV charging data.")
    parser.add_argument("--agent", choices=AGENTS, default="react",
                        help="react = ReAct chat loop (default), plan = plan-and-execute (single question)")
-   return parser.parse_args()
+   # parse_known_args: leave agent-specific flags (--info, --tools, --forget) in sys.argv for the agents
+   args, _ = parser.parse_known_args()
+   return args
 
 
 async def main(agent: str):
