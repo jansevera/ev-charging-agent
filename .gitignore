@@ -1,4 +1,5 @@
 *.xlsx
+!data/avg_petrol_prices.xlsx
 *.sqlite
 *.sqlite-*
 .~lock*

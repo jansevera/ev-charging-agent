@@ -1,6 +1,8 @@
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_openai import ChatOpenAI
 from langchain.agents import create_agent
+from langchain.agents.middleware import wrap_tool_call
+from langchain_core.messages import ToolMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 import asyncio
@@ -41,6 +43,32 @@ llm = ChatOpenAI(
     api_key=os.getenv("OPENAI_API_KEY"),
 )
 
+TOOL_TIMEOUT_SECONDS = float(os.getenv("TOOL_TIMEOUT_SECONDS", "60"))
+
+
+@wrap_tool_call
+async def tool_guard(request, handler):
+    """Never let one tool call hang or crash the agent.
+
+    A timeout or a crash (e.g. the MCP server process dying) becomes an error
+    ToolMessage, so the model can tell the user, and every tool call in the saved
+    thread still gets an answer. A tool call left without one breaks later turns.
+    """
+    call = request.tool_call
+    try:
+        return await asyncio.wait_for(handler(request), TOOL_TIMEOUT_SECONDS)
+    except TimeoutError:
+        error = f"timed out after {TOOL_TIMEOUT_SECONDS:g} s"
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"
+    return ToolMessage(
+        content=f"Tool '{call['name']}' failed ({error}). Do not guess the result; "
+        "tell the user this data is unavailable right now.",
+        tool_call_id=call["id"],
+        name=call["name"],
+        status="error",
+    )
+
 
 
 async def main():
@@ -59,8 +87,9 @@ async def main():
         agent = create_agent(
             llm,
             tools=tools,
-            system_prompt=f"You are a helpful analyst of my EV charging data. Be concise and accurate. Call tool describe_table first. Aggregate in SQL. Amounts are in CZK. Today is {date.today():%A, %Y-%m-%d}. When a result is 0, surprising, or could be misread, explain it using the notes from describe_table (e.g. home charging is solar and free). Mention energy in kWh alongside cost where useful.",
+            system_prompt=f"You are a helpful analyst of my EV charging data. Be concise and accurate. Call tool describe_table first. Aggregate in SQL. Amounts are in CZK. Today is {date.today():%A, %Y-%m-%d}. When a result is 0, surprising, or could be misread, explain it using the notes from describe_table (e.g. home charging is solar and free). Mention energy in kWh alongside cost where useful. Every number in your answer must come from a tool result in this conversation. If you need a number you don't have, query it.",
             checkpointer=checkpointer,
+            middleware=[tool_guard],
         )
 
         # Same thread_id = same conversation, even after restarting the script

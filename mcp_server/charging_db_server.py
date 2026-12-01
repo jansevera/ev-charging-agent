@@ -6,10 +6,20 @@ from mcp.server.fastmcp import FastMCP
 import ast
 import operator
 import sqlite3
+import sys
+from datetime import date
 from pathlib import Path
 import os
 from dotenv import load_dotenv
 from contextlib import closing
+
+# The server is started as a script (python mcp_server/charging_db_server.py), so only
+# mcp_server/ is on sys.path. Add the project root so the data package can be imported.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# Import at module level, NOT inside the tool: get_weather pulls in numpy (via
+# openmeteo_sdk), and importing numpy for the first time inside a tool call kills
+# the stdio server on Windows — the call then hangs until the client gives up.
+from data.get_weather import get_weather
 
 
 mcp = FastMCP("charging-fastmcp")
@@ -39,7 +49,9 @@ COLUMN_DESCRIPTIONS = {
     "location_type": "Category of the place: 'home' or 'public' (lowercase). See notes for how it affects cost and solar.",
     "cost_czk": "Price paid for the session, in CZK (Czech crowns). 0 at home means fully solar-charged.",
     "energy_kwh": "Total energy delivered to the car in the session, in kWh.",
-    "petrol_price": "Petrol price at the time of the session, in CZK per litre; used to compare EV cost with a petrol car.",
+    "petrol_price": "Petrol (Natural 95) price at the time of the session, in CZK per litre; used to compare EV cost with a petrol car. Always filled; see petrol_price_source for where the value comes from.",
+    "petrol_price_estimated": "1 if petrol_price was not recorded in the spreadsheet and was filled in (from CSU or interpolation), 0 if it is the recorded price.",
+    "petrol_price_source": "Where petrol_price comes from: 'sheet' = price recorded by the owner, 'csu' = Czech Statistical Office national weekly average for that week, 'interpolated' = estimated over time from neighbouring known prices.",
     "duration_min": "Session duration in minutes.",
     "grid_kwh": "Part of energy_kwh drawn from the electricity grid (derived, see notes).",
     "solar_kwh": "Part of energy_kwh supplied by home solar panels (derived, see notes). Always 0 for public sessions.",
@@ -51,6 +63,7 @@ COLUMN_DESCRIPTIONS = {
 NOTES = [
     "One row per EV charging session.",
     "All money is in CZK; all energy is in kWh.",
+    "'Consumption' always means kWh/100 km = SUM(drive_kwh_battery) / SUM(km_since_last_charge) × 100. Total kWh charged (energy_kwh) is NOT consumption.",
     f"Home charging uses solar first; whatever solar cannot cover is bought from the grid at a fixed {HOME_GRID_PRICE_CZK_KWH} CZK/kWh.",
     "So at home: cost_czk = 0 means 100 % solar; cost_czk > 0 means part (or all) came from the grid.",
     f"grid_kwh (home) = min(cost_czk / {HOME_GRID_PRICE_CZK_KWH}, energy_kwh); solar_kwh = energy_kwh - grid_kwh.",
@@ -59,7 +72,7 @@ NOTES = [
     "Filter on location_type (not location) to split home vs public.",
     "To filter by month use strftime('%Y-%m', date) = '2026-10', or a half-open range date >= '2026-10-01' AND date < '2026-11-01'. Never BETWEEN ... AND '…-31'.",
     "Use tavily_search for current information not in the database (e.g. public charger tariffs, fuel prices).",
-    "If petrol price is not available for the charging session, use tavily_search to find it."
+    "petrol_price is filled for every session; missing values come from CSU weekly averages or interpolation (see petrol_price_source). When a petrol comparison relies on estimated prices (petrol_price_estimated = 1), say so briefly in the answer; do not search for historical petrol prices."
 ]
 
 
@@ -121,6 +134,47 @@ def petrol_car_consumption(distance_km: float) -> dict:
     consumption = distance_km / 100 * float(os.getenv("PETROL_CAR_CONSUMPTION_PER_100_KM", "6.8"))
     return {"litres": consumption, "consumption_l_per_100km": float(os.getenv("PETROL_CAR_CONSUMPTION_PER_100_KM", "6.8"))}
 
+@mcp.tool()
+def ev_consumption(start_date: str, end_date: str) -> dict:
+    """EV consumption (kWh/100 km) between start_date and end_date, both 'YYYY-MM-DD'
+    and inclusive. Computed as SUM(drive_kwh_battery) / SUM(km_since_last_charge) * 100
+    over the charging sessions in that range. Each session's values cover the driving
+    since the previous charge, so period boundaries are approximate (by session date)."""
+    try:
+        start = date.fromisoformat(start_date)
+        end = date.fromisoformat(end_date)
+    except ValueError as e:
+        raise ValueError("Dates must be in 'YYYY-MM-DD' format.") from e
+    if start > end:
+        raise ValueError("start_date must not be after end_date.")
+
+    # Half-open range on the text timestamp: date >= start AND date < end + 1 day.
+    end_exclusive = date.fromordinal(end.toordinal() + 1)
+    row = sql_query(
+        f"""SELECT COUNT(*) AS sessions,
+                   SUM(km_since_last_charge) AS distance_km,
+                   SUM(drive_kwh_battery) AS drive_kwh_battery
+            FROM "{TABLE}"
+            WHERE date >= ? AND date < ?
+              AND km_since_last_charge IS NOT NULL
+              AND drive_kwh_battery IS NOT NULL""",
+        (start.isoformat(), end_exclusive.isoformat()),
+    )[0]
+
+    distance = row["distance_km"] or 0
+    kwh = row["drive_kwh_battery"] or 0
+    if distance <= 0:
+        raise ValueError(f"No driving data between {start} and {end}.")
+
+    return {
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "sessions": row["sessions"],
+        "distance_km": round(distance, 1),
+        "drive_kwh_battery": round(kwh, 2),
+        "kwh_per_100km": round(kwh / distance * 100, 2),
+    }
+
 # Safe arithmetic: never eval() text from an LLM. We parse it into an AST and
 # only walk node types we explicitly allow (numbers and + - * / with parentheses).
 _BIN_OPS = {
@@ -131,7 +185,6 @@ _BIN_OPS = {
 }
 _UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 _MAX_EXPRESSION_LEN = 200
-
 
 def _eval_node(node: ast.AST) -> float:
     if isinstance(node, ast.Constant) and type(node.value) in (int, float):
@@ -158,6 +211,38 @@ def calculate(expression: str) -> dict:
     except ZeroDivisionError as e:
         raise ValueError("Division by zero.") from e
     return {"expression": expression, "result": result}
+
+@mcp.tool()
+def avg_temperature(start_date: str, end_date: str) -> dict:
+    """Average daily mean air temperature (°C) in Brno between start_date and end_date,
+    both 'YYYY-MM-DD' and inclusive. Historical data only: the archive lags a few days
+    behind today, so recent days may be missing (reported in days_missing).
+    Useful for explaining changes in consumption (kWh/100 km) between periods."""
+    try:
+        start = date.fromisoformat(start_date)
+        end = date.fromisoformat(end_date)
+    except ValueError as e:
+        raise ValueError("Dates must be in 'YYYY-MM-DD' format.") from e
+    if start > end:
+        raise ValueError("start_date must not be after end_date.")
+    if start > date.today():
+        raise ValueError("start_date is in the future; no temperature data available.")
+    end = min(end, date.today())
+
+    days = get_weather(start.isoformat(), end.isoformat())
+    temps = [d["temperature_c"] for d in days if d["temperature_c"] is not None]
+    if not temps:
+        raise ValueError(f"No temperature data available for {start} to {end}.")
+
+    return {
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "avg_temperature_c": round(sum(temps) / len(temps), 1),
+        "min_daily_mean_c": min(temps),
+        "max_daily_mean_c": max(temps),
+        "days_with_data": len(temps),
+        "days_missing": len(days) - len(temps),
+    }
 
 if __name__ == "__main__":
     # stdio is the default transport.

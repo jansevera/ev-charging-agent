@@ -4,6 +4,11 @@ from pathlib import Path
 import os
 from dotenv import load_dotenv
 
+try:
+   from data.csu_petrol import csu_price_for_dates   # imported from main.py
+except ImportError:
+   from csu_petrol import csu_price_for_dates        # run as a script: python data/load_data.py
+
 BASE_DIR = Path(__file__).parent
 
 
@@ -72,6 +77,33 @@ def load_data():
       df = df.drop(columns=["time", "delivered"])
 
       df = df.sort_values("date").reset_index(drop=True)
+
+      # Petrol price: sheet value -> CSU weekly average -> time interpolation
+      # Numbers are taken as is; text like "38,90 Kc" is parsed (comma or dot decimal).
+      parsed_text = pd.to_numeric(
+         df["petrol_price"].astype(str)
+            .str.replace(r"\s", "", regex=True)
+            .str.extract(r"(\d+(?:[.,]\d+)?)")[0]
+            .str.replace(",", "."),
+         errors="coerce",
+      )
+      df["petrol_price"] = pd.to_numeric(df["petrol_price"], errors="coerce").fillna(parsed_text)
+      df["petrol_price_estimated"] = df["petrol_price"].isna()
+      df["petrol_price_source"] = df["petrol_price"].notna().map({True: "sheet", False: "interpolated"})
+
+      csu_price = csu_price_for_dates(df["date"])
+      from_csu = df["petrol_price"].isna() & csu_price.notna()
+      df.loc[from_csu, "petrol_price"] = csu_price[from_csu]
+      df.loc[from_csu, "petrol_price_source"] = "csu"
+
+      df["petrol_price"] = (
+         df.set_index("date")["petrol_price"]
+            .interpolate(method="time")
+            .ffill().bfill()
+            .round(2)
+            .values
+      )
+      print(f"Petrol price sources: {df['petrol_price_source'].value_counts().to_dict()}")
       
       df["km_since_last_charge"] = df["odometer"].diff()
 
