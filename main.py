@@ -1,16 +1,27 @@
+import argparse
 import asyncio
 from pathlib import Path
-from agent.react_agent import main as react_agent 
+from agent.react_agent import main as react_agent
+from agent.plan_execute_agent import main as plan_agent
 from data.load_data import load_data
 
 ROOT = Path(__file__).resolve().parent
 
+AGENTS = {"react": react_agent, "plan": plan_agent}
 
-async def main():
+
+def parse_args():
+   parser = argparse.ArgumentParser(description="Ask questions about your EV charging data.")
+   parser.add_argument("--agent", choices=AGENTS, default="react",
+                       help="react = ReAct chat loop (default), plan = plan-and-execute (single question)")
+   return parser.parse_args()
+
+
+async def main(agent: str):
    load_data()  # sync call is fine here; it runs once before the chat starts
 
-   print("Hello! Ask questions about your charging.")
-   await react_agent()
+   print(f"Hello! Ask questions about your charging. (agent: {agent})")
+   await AGENTS[agent]()
 
 if __name__ == "__main__":
-   asyncio.run(main())
+   asyncio.run(main(parse_args().agent))
